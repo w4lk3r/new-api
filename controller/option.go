@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -202,7 +203,7 @@ func UpdateOption(c *gin.Context) {
 		option.Value = fmt.Sprintf("%v", option.Value)
 	}
 	switch option.Key {
-	case "QuotaForInviter", "QuotaForInvitee":
+	case "QuotaForInviter", "QuotaForInvitee", "payment_setting.invite_recharge_reward_rate":
 		if isPositiveOptionValue(option.Value.(string)) && !operation_setting.IsPaymentComplianceConfirmed() {
 			common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
 			return
@@ -223,6 +224,25 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	}
+	if option.Key == "payment_setting.invite_recharge_reward_rate" {
+		rate, parseErr := strconv.ParseFloat(strings.TrimSpace(option.Value.(string)), 64)
+		if parseErr != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate > 100 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	}
+	if option.Key == "payment_setting.invite_recharge_reward_enabled" {
+		enabled, parseErr := strconv.ParseBool(strings.TrimSpace(option.Value.(string)))
+		if parseErr != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if enabled && !operation_setting.IsPaymentComplianceConfirmed() {
+			common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
+			return
+		}
+		option.Value = strconv.FormatBool(enabled)
 	}
 	switch option.Key {
 	case "GitHubOAuthEnabled":

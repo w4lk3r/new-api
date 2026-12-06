@@ -351,6 +351,90 @@ func GetAllUsers(c *gin.Context) {
 	return
 }
 
+func GetInvitedUsers(c *gin.Context) {
+	userId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || userId <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	pageInfo := common.GetPageQuery(c)
+	users, total, err := model.GetInvitedUsers(userId, pageInfo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(users)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func GetSelfInvitedUsers(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	users, total, err := model.GetUserInvitedUsers(c.GetInt("id"), pageInfo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(users)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func GetInvitationRewardRecords(c *gin.Context) {
+	userId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || userId <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	pageInfo := common.GetPageQuery(c)
+	records, total, err := model.GetInvitationRewardRecords(userId, pageInfo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(records)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func GetSelfInvitationRewardRecords(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	records, total, err := model.GetUserInvitationRewardRecords(c.GetInt("id"), pageInfo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(records)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func ClearInvitationRewardQuota(c *gin.Context) {
+	userId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || userId <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	clearedQuota, err := model.ClearInvitationRewardQuota(userId, c.GetInt("role"))
+	if errors.Is(err, model.ErrUserQuotaPermission) {
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAuditFor(c, userId, "user.invitation_reward_clear", map[string]interface{}{
+		"before_quota": logger.FormatQuota(clearedQuota),
+		"after_quota":  logger.FormatQuota(0),
+		"quota":        logger.FormatQuota(clearedQuota),
+	})
+	if clearedQuota > 0 {
+		model.RecordLog(userId, model.LogTypeSystem, common.NewMessage("Administrator cleared {{quota}} in pending invitation rewards after payout", map[string]any{"quota": logger.FormatQuota(clearedQuota)}))
+	}
+	common.ApiSuccess(c, gin.H{"cleared_quota": clearedQuota})
+}
+
 func SearchUsers(c *gin.Context) {
 	keyword := c.Query("keyword")
 	group := c.Query("group")

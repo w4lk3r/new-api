@@ -44,6 +44,10 @@ function Fixture() {
             QuotaForNewUser: 0,
             QuotaForInviter: 0,
             QuotaForInvitee: 0,
+            payment_setting: {
+              invite_recharge_reward_enabled: false,
+              invite_recharge_reward_rate: 0,
+            },
             TopUpLink: '',
             quota_setting: {
               enable_free_model_pre_consume: true,

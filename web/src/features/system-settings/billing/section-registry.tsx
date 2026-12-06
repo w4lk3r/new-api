@@ -63,6 +63,12 @@ const BILLING_SECTIONS = [
           QuotaForNewUser: settings.QuotaForNewUser,
           QuotaForInviter: settings.QuotaForInviter,
           QuotaForInvitee: settings.QuotaForInvitee,
+          payment_setting: {
+            invite_recharge_reward_enabled:
+              settings['payment_setting.invite_recharge_reward_enabled'],
+            invite_recharge_reward_rate:
+              settings['payment_setting.invite_recharge_reward_rate'],
+          },
           TopUpLink: settings.TopUpLink,
           quota_setting: {
             trust_quota_usd: settings['quota_setting.trust_quota_usd'],
