@@ -51,10 +51,6 @@ func GetPasswordEncryptionKey(c *gin.Context) {
 }
 
 func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
-		common.ApiErrorT(c, "Password login has been disabled by administrator")
-		return
-	}
 	var loginRequest LoginRequest
 	err := common.DecodeJson(c.Request.Body, &loginRequest)
 	if err != nil {
@@ -83,6 +79,10 @@ func Login(c *gin.Context) {
 		Password: password,
 	}
 	err = user.ValidateAndFill()
+	if !common.PasswordLoginEnabled && (err != nil || user.Role < common.RoleAdminUser) {
+		common.ApiErrorT(c, "Password login has been disabled by administrator")
+		return
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDatabase):

@@ -141,7 +141,7 @@ func writeRateLimited(c *gin.Context, retryAfterSeconds int64) {
 	if retryAfterSeconds > 0 {
 		c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds, 10))
 	}
-	c.Status(http.StatusTooManyRequests)
+	common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests"))
 	c.Abort()
 }
 
