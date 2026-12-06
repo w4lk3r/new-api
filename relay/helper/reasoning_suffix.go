@@ -159,6 +159,20 @@ func ModelModifierEffort(modelName string) string {
 	return string(reasoning.EffectiveEffort(parsed.intent))
 }
 
+// ValidateRelayModelNames checks the client and mapped names just as the relay
+// does, without applying modifiers or running request plugins for a catalog read.
+func ValidateRelayModelNames(origin, target string) error {
+	opts := (&relaycommon.RelayInfo{}).ConvOptions()
+	if _, err := parseRequestModelName(origin, opts); err != nil {
+		return err
+	}
+	if target != origin {
+		_, err := parseRequestModelName(target, opts)
+		return err
+	}
+	return nil
+}
+
 func parseRequestModelName(name string, opts *convmeta.Options) (parsedModelModifiers, error) {
 	if opts.ShouldPreserveThinkingSuffix(name) {
 		return parsedModelModifiers{base: name}, nil

@@ -25,40 +25,19 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 			return fmt.Errorf("unmarshal_model_mapping_failed")
 		}
 
-		// 支持链式模型重定向，最终使用链尾的模型
-		currentModel := info.OriginModelName
-		visitedModels := map[string]bool{
-			currentModel: true,
+		target, matched, err := ResolveRelayModelName(modelMap, info.OriginModelName)
+		if err != nil {
+			return err
 		}
-		for {
-			mappedModel, exists := modelMap[currentModel]
-			baseModel := hostreasoning.BaseModelName(currentModel)
-			if (!exists || mappedModel == "") && baseModel != currentModel {
-				mappedModel, exists = modelMap[baseModel]
-			}
-			if exists && mappedModel != "" {
-				// 模型重定向循环检测，避免无限循环
-				if visitedModels[mappedModel] {
-					if mappedModel == currentModel {
-						if currentModel == info.OriginModelName {
-							info.IsModelMapped = false
-							return nil
-						}
-
-						info.IsModelMapped = true
-						break
-					}
-					return errors.New("model_mapping_contains_cycle")
-				}
-				visitedModels[mappedModel] = true
-				currentModel = mappedModel
-				info.IsModelMapped = true
-			} else {
-				break
-			}
+		if matched && target == info.OriginModelName {
+			info.IsModelMapped = false
+			return nil
+		}
+		if matched {
+			info.IsModelMapped = true
 		}
 		if info.IsModelMapped {
-			info.UpstreamModelName = currentModel
+			info.UpstreamModelName = target
 		}
 	}
 
@@ -66,4 +45,30 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		request.SetModelName(info.UpstreamModelName)
 	}
 	return nil
+}
+
+// ResolveRelayModelName follows the same aliases for relay requests and the
+// admin test catalog, including reasoning suffix fallback and self mappings.
+func ResolveRelayModelName(mapping map[string]string, origin string) (target string, matched bool, err error) {
+	if len(mapping) == 0 {
+		return origin, false, nil
+	}
+	visited := make(map[string]bool)
+	for current := origin; ; {
+		next := mapping[current]
+		if next == "" {
+			next = mapping[hostreasoning.BaseModelName(current)]
+		}
+		if next == "" {
+			return current, current != origin, nil
+		}
+		if next == current {
+			return current, true, nil
+		}
+		if visited[current] {
+			return "", false, errors.New("model_mapping_contains_cycle")
+		}
+		visited[current] = true
+		current = next
+	}
 }
