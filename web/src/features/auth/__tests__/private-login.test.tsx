@@ -52,7 +52,7 @@ import type { SystemStatus } from '../types'
 const originalAdapter = api.defaults.adapter
 let queryClient: QueryClient
 
-async function showAuth(status: SystemStatus, path = '/sign-in') {
+async function showAuth(status: SystemStatus | undefined, path = '/sign-in') {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -187,6 +187,30 @@ describe('private login behavior on upstream authentication', () => {
       useAuthStore.getState().auth.pendingLoginVerification?.challenge
         .flow_token
     ).toBe('second-factor-flow')
+  })
+
+  test('a failed sign-up status check offers login and retries without mounting registration', async () => {
+    let available = false
+    api.defaults.adapter = async (config) => {
+      if (config.url !== '/api/status' || !available) throw new Error('offline')
+      return {
+        data: { success: true, data: { register_enabled: false } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+    const router = await showAuth(undefined, '/sign-up')
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+      'href',
+      '/sign-in'
+    )
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    available = true
+    fireEvent.click(retry)
+    await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
   })
 
   test.each([

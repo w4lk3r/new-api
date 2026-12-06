@@ -20,6 +20,8 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
@@ -28,7 +30,7 @@ import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
-  const { status } = useStatus()
+  const { status, error, refetch } = useStatus()
   const navigate = useNavigate()
   const registrationDisabled =
     status?.register_enabled === false ||
@@ -39,6 +41,26 @@ export function SignUp() {
       navigate({ to: '/sign-in', replace: true })
     }
   }, [registrationDisabled, navigate])
+
+  if (registrationDisabled) return null
+  if (!status) {
+    return (
+      <AuthLayout>
+        {error ? (
+          <ErrorState
+            onRetry={() => void refetch()}
+            action={
+              <Link to='/sign-in' className='underline'>
+                {t('Sign in')}
+              </Link>
+            }
+          />
+        ) : (
+          <LoadingState />
+        )}
+      </AuthLayout>
+    )
+  }
 
   return (
     <AuthLayout>
