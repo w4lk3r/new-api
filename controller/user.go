@@ -351,14 +351,43 @@ func GetAllUsers(c *gin.Context) {
 	return
 }
 
-func GetInvitedUsers(c *gin.Context) {
-	userId, err := strconv.Atoi(c.Param("id"))
-	if err != nil || userId <= 0 {
+func invitationAdminTarget(c *gin.Context) (*model.User, bool) {
+	userID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || userID <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
+		return nil, false
+	}
+	target, err := model.GetUserById(userID, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return nil, false
+	}
+	if !canManageTargetRole(c.GetInt("role"), target.Role) {
+		common.ApiErrorT(c, "No permission to access users of same or higher level")
+		return nil, false
+	}
+	return target, true
+}
+
+// Invitation lists always paginate; a negative limit disables GORM pagination.
+func invitationPage(c *gin.Context) *common.PageInfo {
+	page := common.GetPageQuery(c)
+	if page.PageSize < 1 {
+		page.PageSize = common.ItemsPerPage
+	}
+	if page.Page < 1 {
+		page.Page = 1
+	}
+	return page
+}
+
+func GetInvitedUsers(c *gin.Context) {
+	target, ok := invitationAdminTarget(c)
+	if !ok {
 		return
 	}
-	pageInfo := common.GetPageQuery(c)
-	users, total, err := model.GetInvitedUsers(userId, pageInfo)
+	pageInfo := invitationPage(c)
+	users, total, err := model.GetInvitedUsers(target.Id, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -369,7 +398,7 @@ func GetInvitedUsers(c *gin.Context) {
 }
 
 func GetSelfInvitedUsers(c *gin.Context) {
-	pageInfo := common.GetPageQuery(c)
+	pageInfo := invitationPage(c)
 	users, total, err := model.GetUserInvitedUsers(c.GetInt("id"), pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
@@ -381,13 +410,12 @@ func GetSelfInvitedUsers(c *gin.Context) {
 }
 
 func GetInvitationRewardRecords(c *gin.Context) {
-	userId, err := strconv.Atoi(c.Param("id"))
-	if err != nil || userId <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	target, ok := invitationAdminTarget(c)
+	if !ok {
 		return
 	}
-	pageInfo := common.GetPageQuery(c)
-	records, total, err := model.GetInvitationRewardRecords(userId, pageInfo)
+	pageInfo := invitationPage(c)
+	records, total, err := model.GetInvitationRewardRecords(target.Id, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -398,7 +426,7 @@ func GetInvitationRewardRecords(c *gin.Context) {
 }
 
 func GetSelfInvitationRewardRecords(c *gin.Context) {
-	pageInfo := common.GetPageQuery(c)
+	pageInfo := invitationPage(c)
 	records, total, err := model.GetUserInvitationRewardRecords(c.GetInt("id"), pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
@@ -409,13 +437,35 @@ func GetSelfInvitationRewardRecords(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
+// Read from the primary DB with the same target and token permissions as clear.
+func GetInvitationPayoutSnapshot(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	target, ok := invitationAdminTarget(c)
+	if !ok {
+		return
+	}
+	common.ApiSuccess(c, gin.H{"user_id": target.Id, "quota": target.AffQuota, "history": target.AffHistoryQuota})
+}
+
 func ClearInvitationRewardQuota(c *gin.Context) {
 	userId, err := strconv.Atoi(c.Param("id"))
 	if err != nil || userId <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	clearedQuota, err := model.ClearInvitationRewardQuota(userId, c.GetInt("role"))
+	var request struct {
+		ExpectedQuota   int  `json:"expected_quota" binding:"required,gt=0"`
+		ExpectedHistory *int `json:"expected_history" binding:"required,gte=0"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	clearedQuota, err := model.ClearInvitationRewardQuota(userId, c.GetInt("id"), c.GetInt("role"), request.ExpectedQuota, *request.ExpectedHistory)
+	if errors.Is(err, model.ErrInvitationPayoutChanged) {
+		common.ApiErrorStatus(c, http.StatusConflict, err)
+		return
+	}
 	if errors.Is(err, model.ErrUserQuotaPermission) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return

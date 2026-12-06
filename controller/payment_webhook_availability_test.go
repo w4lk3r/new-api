@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -21,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81/webhook"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -57,6 +59,42 @@ func TestStripeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 
 	setting.StripePriceId = ""
 	require.False(t, isStripeWebhookEnabled())
+}
+
+func TestStripeWebhookRetriesUntilBuyerIsCreditedOnce(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.SubscriptionOrder{}))
+	confirmPaymentComplianceForTest(t)
+	api, secret, price := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = api, secret, price
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test", "whsec_test", "price_test"
+	buyer := model.User{Username: "stripe-buyer", AffCode: "stripe", Quota: common.MaxWalletQuota}
+	require.NoError(t, db.Create(&buyer).Error)
+	order := model.TopUp{UserId: buyer.Id, TradeNo: "stripe-retry", Amount: 1, Money: 1, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, db.Create(&order).Error)
+	r := gin.New()
+	r.POST("/", StripeWebhook)
+	deliver := func(ref string) int {
+		event := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Secret: setting.StripeWebhookSecret,
+			Payload: []byte(`{"object":"event","type":"checkout.session.completed","data":{"object":{"status":"complete","payment_status":"paid","client_reference_id":"` + ref + `"}}}`)})
+		req := httptest.NewRequest("POST", "/", bytes.NewReader(event.Payload))
+		req.Header.Set("Stripe-Signature", event.Header)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	require.Equal(t, http.StatusOK, deliver("some-other-app-invoice"))
+	require.Equal(t, http.StatusInternalServerError, deliver("ref_"+strings.Repeat("a", 40)))
+	require.Equal(t, http.StatusInternalServerError, deliver(order.TradeNo))
+	require.NoError(t, db.First(&order, order.Id).Error)
+	assert.Equal(t, common.TopUpStatusPending, order.Status)
+	require.NoError(t, db.Model(&buyer).Update("quota", 0).Error)
+	require.Equal(t, http.StatusOK, deliver(order.TradeNo))
+	require.Equal(t, http.StatusOK, deliver(order.TradeNo))
+	require.NoError(t, db.First(&buyer, buyer.Id).Error)
+	assert.Equal(t, int(common.QuotaPerUnit), buyer.Quota)
 }
 
 func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {

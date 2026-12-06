@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -83,7 +84,7 @@ func populateUserCache(user User) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return writeUserCache(user.ToBaseUser(), true)
+	return writeUserCache(user.ToBaseUser(), &user.WalletCreditVersion)
 }
 
 // updateUserCache refreshes non-quota user cache fields.
@@ -93,11 +94,16 @@ func updateUserCache(user User) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return writeUserCache(user.ToBaseUser(), false)
+	return writeUserCache(user.ToBaseUser(), nil)
 }
 
-// GetUserCache gets complete user cache from hash
+// GetUserCache returns fenced user metadata even if a racing wallet credit
+// prevents quota hydration. In that case no spendable quota is advertised.
 func GetUserCache(userId int) (*UserBase, error) {
+	return getUserCache(userId, false)
+}
+
+func getUserCache(userId int, requireWallet bool) (*UserBase, error) {
 	// Try getting from Redis first
 	userCache, err := cacheGetUserBase(userId)
 	if err == nil {
@@ -107,23 +113,38 @@ func GetUserCache(userId int) (*UserBase, error) {
 	// Redis misses and read failures both fall back to the shared database. A
 	// version fence newer than the database is the one exception: allowing that
 	// snapshot would re-authorize a user while a restrictive update is pending.
-	user, err := GetUserById(userId, false)
-	if err != nil {
-		return nil, err
-	}
-	if common.RedisEnabled {
-		floor, floorErr := getUserAuthVersionFloor(userId)
-		if floorErr == nil && floor > user.AuthVersion {
-			return nil, ErrUserAuthCachePending
+	for attempt := 0; ; attempt++ {
+		user, err := GetUserById(userId, false)
+		if err != nil {
+			return nil, err
 		}
-		if err := populateUserCache(*user); err != nil {
-			if errors.Is(err, ErrUserAuthCachePending) {
-				return nil, err
+		if common.RedisEnabled {
+			floor, floorErr := getUserAuthVersionFloor(userId)
+			if floorErr == nil && floor > user.AuthVersion {
+				return nil, ErrUserAuthCachePending
 			}
-			common.SysLog(common.LogText("failed to synchronously populate user cache: %s", err.Error()))
+			if err := populateUserCache(*user); err != nil {
+				// Retry the cold read if a credit committed while it was in flight.
+				if errors.Is(err, errWalletSnapshotStale) {
+					if attempt == 0 {
+						continue
+					}
+					// The atomic fill checked the auth fences before the wallet
+					// floor. Only the balance is unusable, not the identity.
+					if requireWallet {
+						return nil, err
+					}
+					user.Quota = 0
+					return user.ToBaseUser(), nil
+				}
+				if errors.Is(err, ErrUserAuthCachePending) {
+					return nil, err
+				}
+				common.SysLog(common.LogText("failed to synchronously populate user cache: %s", err.Error()))
+			}
 		}
+		return user.ToBaseUser(), nil
 	}
-	return user.ToBaseUser(), nil
 }
 
 func cacheGetUserBase(userId int) (*UserBase, error) {
@@ -168,16 +189,35 @@ func cacheDecrUserQuota(userId int, delta int64) error {
 	return cacheIncrUserQuota(userId, -delta)
 }
 
-// syncCreditUserQuotaCache 在授信事务（充值/兑换等）提交后同步把增量补进缓存
-// 余额。预扣以缓存值为准（存在期间），授信不能绕过它，否则新到账的额度在
-// 缓存过期前不可用；缓存未命中无需处理，下次读取会从已提交的数据库余额水合。
-func syncCreditUserQuotaCache(userId int, quota int, operation string) {
-	if quota <= 0 {
+// The hash remembers the database version that seeded its Quota, not the last
+// delivered credit. This also handles two committed credits delivered in reverse.
+func (credit walletCredit) syncCache() {
+	if credit.version == 0 || !common.RedisEnabled {
 		return
 	}
-	if err := cacheIncrUserQuota(userId, int64(quota)); err != nil {
-		common.SysLog(common.LogText("failed to sync %s credit to user quota cache: %s", operation, err.Error()))
+	const script = `
+local version = tonumber(ARGV[1])
+if version > tonumber(redis.call('GET', KEYS[2]) or '0') then
+  redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[5])
+end
+if redis.call('HGET', KEYS[1], 'Id') == ARGV[2]
+  and redis.call('HGET', KEYS[1], 'CacheSchema') == ARGV[3]
+  and redis.call('HEXISTS', KEYS[1], 'Quota') == 1
+  and version > tonumber(redis.call('HGET', KEYS[1], 'QuotaSnapshotVersion') or '0')
+  and redis.call('SET', KEYS[3], '1', 'NX', 'EX', ARGV[5]) then
+  redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[4])
+end
+return 1`
+	key := getUserCacheKey(credit.userId)
+	keys := []string{key, walletCreditFloorKey(credit.userId), fmt.Sprintf("wallet:applied:{%s}:%d", key, credit.version)}
+	if err := common.RDB.Eval(context.Background(), script, keys,
+		credit.version, credit.userId, userCacheSchemaVersion, credit.quota, userAuthFenceTTLSeconds()).Err(); err != nil {
+		common.SysLog(common.LogText("failed to sync wallet credit to user quota cache: %s", err.Error()))
 	}
+}
+
+func walletCreditFloorKey(userId int) string {
+	return fmt.Sprintf("wallet:credit:{%s}", getUserCacheKey(userId))
 }
 
 // Helper functions to get individual fields if needed
@@ -190,7 +230,7 @@ func getUserGroupCache(userId int) (string, error) {
 }
 
 func getUserQuotaCache(userId int) (int, error) {
-	cache, err := GetUserCache(userId)
+	cache, err := getUserCache(userId, true)
 	if err != nil {
 		return 0, err
 	}

@@ -102,3 +102,27 @@ test('self referral details use privacy-safe data and paginate without requestin
   ).not.toBeInTheDocument()
   expect(requests).toContain('/api/user/invited-users?p=2&page_size=20')
 })
+
+test('a failed referral lookup can be retried instead of showing an empty ledger', async () => {
+  let available = false
+  api.defaults.adapter = async (config) => ({
+    data:
+      !available && config.url?.includes('invited-users')
+        ? { success: false, message: 'Lookup unavailable' }
+        : { success: true, data: { items: [], total: 0 } },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AffiliateDetailsSheet open user={null} onOpenChange={() => undefined} />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('Lookup unavailable')).toBeVisible()
+  expect(screen.queryByText('No invited users')).not.toBeInTheDocument()
+  available = true
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('No invited users')).toBeVisible()
+})

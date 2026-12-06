@@ -45,7 +45,9 @@ func userAuthFenceTTLSeconds() int {
 	return cacheTTL + extra
 }
 
-func writeUserCache(user *UserBase, includeQuota bool) error {
+var errWalletSnapshotStale = errors.New("wallet snapshot predates a committed credit")
+
+func writeUserCache(user *UserBase, quotaVersion *int64) error {
 	if user == nil || user.Id <= 0 || !common.RedisEnabled {
 		return nil
 	}
@@ -54,7 +56,9 @@ func writeUserCache(user *UserBase, includeQuota bool) error {
 		return fmt.Errorf("invalid user auth version")
 	}
 	includeQuotaArg := "0"
-	if includeQuota {
+	var snapshotVersion int64
+	if quotaVersion != nil {
+		snapshotVersion = *quotaVersion
 		includeQuotaArg = "1"
 	}
 	ttl := userCacheTTLSeconds()
@@ -71,6 +75,10 @@ local current = tonumber(redis.call('HGET', KEYS[1], 'AuthVersion') or '0')
 if pending > incoming or committed > incoming or current > incoming then
   return 0
 end
+local fillQuota = ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$')
+if fillQuota and tonumber(ARGV[15]) < tonumber(redis.call('GET', KEYS[4]) or '0') then
+  return -1
+end
 if committed < incoming then
   redis.call('SET', KEYS[3], ARGV[1])
 end
@@ -85,19 +93,22 @@ redis.call('HSET', KEYS[1],
   'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
   'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9],
   'CacheExpiresAt', ARGV[13], 'CacheMAC', ARGV[14])
-if ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
-  redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
+if fillQuota then
+  redis.call('HSET', KEYS[1], 'Quota', ARGV[11], 'QuotaSnapshotVersion', ARGV[15])
 end
 redis.call('EXPIRE', KEYS[1], ARGV[12])
 return 1`
 	result, err := common.RDB.Eval(context.Background(), script,
-		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id)},
+		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id), walletCreditFloorKey(user.Id)},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
-		user.CacheExpiresAt, mac,
+		user.CacheExpiresAt, mac, snapshotVersion,
 	).Int()
 	if err != nil {
 		return err
+	}
+	if result == -1 {
+		return errWalletSnapshotStale
 	}
 	if result == 0 {
 		return ErrUserAuthCachePending

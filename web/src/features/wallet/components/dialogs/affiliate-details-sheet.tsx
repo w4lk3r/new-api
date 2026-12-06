@@ -26,6 +26,7 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { ErrorState } from '@/components/error-state'
 import {
   INVITATION_PAGE_SIZE,
   InvitationPager,
@@ -40,6 +41,7 @@ import {
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatQuota } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { getSelfInvitationRewards, getSelfInvitedUsers } from '../../api'
 import type { UserWalletData } from '../../types'
@@ -56,11 +58,13 @@ export function AffiliateDetailsSheet(props: AffiliateDetailsSheetProps) {
   const [rewardPage, setRewardPage] = useState(1)
 
   const invitedQuery = useQuery({
+    meta: { errorToast: false },
     queryKey: ['self-invited-users', props.user?.id, invitedPage],
     queryFn: () => getSelfInvitedUsers(invitedPage, INVITATION_PAGE_SIZE),
     enabled: props.open,
   })
   const rewardsQuery = useQuery({
+    meta: { errorToast: false },
     queryKey: ['self-invitation-rewards', props.user?.id, rewardPage],
     queryFn: () => getSelfInvitationRewards(rewardPage, INVITATION_PAGE_SIZE),
     enabled: props.open,
@@ -118,73 +122,93 @@ export function AffiliateDetailsSheet(props: AffiliateDetailsSheetProps) {
             </TabsList>
 
             <TabsContent value='invited-users' className='pt-3'>
-              <StaticDataTable
-                data={invitedData?.items ?? []}
-                getRowKey={(user, index) => `${user.invitee}-${index}`}
-                emptyContent={
-                  invitedQuery.isLoading
-                    ? t('Loading...')
-                    : t('No invited users')
-                }
-                columns={[
-                  {
-                    id: 'user',
-                    header: t('User'),
-                    cell: (user) => user.invitee,
-                  },
-                  {
-                    id: 'registered-date',
-                    header: t('Registered At'),
-                    cell: (user) => user.registered_date,
-                  },
-                ]}
-              />
-              <InvitationPager
-                page={invitedPage}
-                total={invitedData?.total ?? 0}
-                onPageChange={setInvitedPage}
-              />
+              {invitedQuery.isError ? (
+                <ErrorState
+                  description={getServerErrorMessage(invitedQuery.error)}
+                  onRetry={() => void invitedQuery.refetch()}
+                />
+              ) : (
+                <>
+                  <StaticDataTable
+                    data={invitedData?.items ?? []}
+                    getRowKey={(user, index) => `${user.invitee}-${index}`}
+                    emptyContent={
+                      invitedQuery.isLoading
+                        ? t('Loading...')
+                        : t('No invited users')
+                    }
+                    columns={[
+                      {
+                        id: 'user',
+                        header: t('User'),
+                        cell: (user) => user.invitee,
+                      },
+                      {
+                        id: 'registered-date',
+                        header: t('Registered At'),
+                        cell: (user) => user.registered_date,
+                      },
+                    ]}
+                  />
+                  <InvitationPager
+                    page={invitedPage}
+                    total={invitedData?.total ?? 0}
+                    onPageChange={setInvitedPage}
+                  />
+                </>
+              )}
             </TabsContent>
 
             <TabsContent value='reward-history' className='pt-3'>
-              <StaticDataTable
-                data={rewardData?.items ?? []}
-                getRowKey={(record, index) =>
-                  `${record.type}-${record.reward_date}-${index}`
-                }
-                emptyContent={
-                  rewardsQuery.isLoading
-                    ? t('Loading...')
-                    : t('No reward records')
-                }
-                columns={[
-                  {
-                    id: 'type',
-                    header: t('Type'),
-                    cell: (record) => <RewardTypeBadge type={record.type} />,
-                  },
-                  {
-                    id: 'invitee',
-                    header: t('Invited User'),
-                    cell: (record) => record.invitee,
-                  },
-                  {
-                    id: 'reward',
-                    header: t('Reward'),
-                    cell: (record) => formatQuota(record.reward_quota),
-                  },
-                  {
-                    id: 'reward-date',
-                    header: t('Reward Date'),
-                    cell: (record) => record.reward_date,
-                  },
-                ]}
-              />
-              <InvitationPager
-                page={rewardPage}
-                total={rewardData?.total ?? 0}
-                onPageChange={setRewardPage}
-              />
+              {rewardsQuery.isError ? (
+                <ErrorState
+                  description={getServerErrorMessage(rewardsQuery.error)}
+                  onRetry={() => void rewardsQuery.refetch()}
+                />
+              ) : (
+                <>
+                  <StaticDataTable
+                    data={rewardData?.items ?? []}
+                    getRowKey={(record, index) =>
+                      `${record.type}-${record.reward_date}-${index}`
+                    }
+                    emptyContent={
+                      rewardsQuery.isLoading
+                        ? t('Loading...')
+                        : t('No reward records')
+                    }
+                    columns={[
+                      {
+                        id: 'type',
+                        header: t('Type'),
+                        cell: (record) => (
+                          <RewardTypeBadge type={record.type} />
+                        ),
+                      },
+                      {
+                        id: 'invitee',
+                        header: t('Invited User'),
+                        cell: (record) => record.invitee,
+                      },
+                      {
+                        id: 'reward',
+                        header: t('Reward'),
+                        cell: (record) => formatQuota(record.reward_quota),
+                      },
+                      {
+                        id: 'reward-date',
+                        header: t('Reward Date'),
+                        cell: (record) => record.reward_date,
+                      },
+                    ]}
+                  />
+                  <InvitationPager
+                    page={rewardPage}
+                    total={rewardData?.total ?? 0}
+                    onPageChange={setRewardPage}
+                  />
+                </>
+              )}
             </TabsContent>
           </Tabs>
         </div>

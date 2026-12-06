@@ -160,7 +160,7 @@ func reserveTokenQuotaDB(id int, quota int) (bool, error) {
 
 // TryReserveUserQuota atomically checks and deducts a user's wallet quota.
 // 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
-// Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
+// Redis 不可用时降级为数据库条件更新；版本冲突不允许绕过缓存预扣。
 func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota < 0 {
 		return false, errors.New("quota cannot be negative")
@@ -174,14 +174,16 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 
 	result, err := cacheTryReserveUserQuota(id, int64(quota))
 	if err == nil && result == cacheQuotaMiss {
-		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = cacheTryReserveUserQuota(id, int64(quota))
+		if _, hydrateErr := getUserCache(id, true); hydrateErr != nil {
+			return false, hydrateErr
+		}
+		result, err = cacheTryReserveUserQuota(id, int64(quota))
+		if err == nil && result == cacheQuotaMiss {
+			return false, errors.New("user quota cache unavailable after hydration")
 		}
 	}
-	if err != nil || result == cacheQuotaMiss {
-		if err != nil {
-			common.SysLog(common.LogText("user quota cache reserve unavailable, falling back to database: %s", err.Error()))
-		}
+	if err != nil {
+		common.SysLog(common.LogText("user quota cache reserve unavailable, falling back to database: %s", err.Error()))
 		return reserveUserQuotaDB(id, quota)
 	}
 	if result == cacheQuotaInsufficient {

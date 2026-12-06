@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -32,6 +33,7 @@ type InvitationRewardRecord struct {
 	SourceId        string  `json:"source_id" gorm:"type:varchar(255);uniqueIndex:idx_invitation_reward_source"`
 	BaseQuota       int     `json:"base_quota" gorm:"type:bigint"`
 	Rate            float64 `json:"rate" gorm:"type:decimal(10,6)"`
+	RateExact       float64 `json:"-"` // Optional audit override for pre-upgrade rates.
 	RewardQuota     int     `json:"reward_quota" gorm:"type:bigint"`
 	Status          string  `json:"status" gorm:"type:varchar(32);index"`
 	CreatedAt       int64   `json:"created_at" gorm:"autoCreateTime"`
@@ -50,7 +52,7 @@ func migrateInvitationRewardRecord(db *gorm.DB) error {
 	}
 	for _, field := range []string{
 		"InviterId", "InviteeId", "Type", "SourceId", "BaseQuota", "Rate",
-		"RewardQuota", "Status", "CreatedAt", "SettledAt", "Remark",
+		"RewardQuota", "Status", "CreatedAt", "SettledAt", "Remark", "RateExact",
 	} {
 		if !migrator.HasColumn(&InvitationRewardRecord{}, field) {
 			if err := migrator.AddColumn(&InvitationRewardRecord{}, field); err != nil {
@@ -131,9 +133,6 @@ func recordSignupInvitation(inviterId int, inviteeId int, rewardQuota int) error
 	if inviterId == 0 || inviteeId == 0 || inviterId == inviteeId || rewardQuota < 0 {
 		return nil
 	}
-	if rewardQuota > common.MaxWalletQuota {
-		return errors.New("invitation reward quota exceeds storage limit")
-	}
 
 	sourceId := strconv.Itoa(inviteeId)
 	credited := false
@@ -156,13 +155,18 @@ func recordSignupInvitation(inviterId int, inviteeId int, rewardQuota int) error
 			Status:      InvitationRewardStatusSettled,
 			SettledAt:   now,
 		}
+		if rewardQuota > common.MaxWalletQuota || inviter.AffQuota > common.MaxWalletQuota-rewardQuota ||
+			inviter.AffHistoryQuota > common.MaxWalletQuota-rewardQuota {
+			record.Status = InvitationRewardStatusFailed
+			record.SettledAt = 0
+			record.Remark = "invitation reward quota exceeds storage limit"
+		}
 		created, err := record.insertOnce(tx)
 		if err != nil || !created {
 			return err
 		}
-		if inviter.AffQuota > common.MaxWalletQuota-rewardQuota ||
-			inviter.AffHistoryQuota > common.MaxWalletQuota-rewardQuota {
-			return errors.New("invitation reward quota exceeds storage limit")
+		if record.Status == InvitationRewardStatusFailed {
+			return tx.Model(&inviter).Update("aff_count", gorm.Expr("aff_count + 1")).Error
 		}
 
 		credited = rewardQuota > 0
@@ -178,28 +182,97 @@ func recordSignupInvitation(inviterId int, inviteeId int, rewardQuota int) error
 	return err
 }
 
-func settleRechargeInvitationRewardTx(tx *gorm.DB, topUp *TopUp, creditedQuota int) error {
-	paymentSetting := operation_setting.GetPaymentSetting()
-	rate := paymentSetting.InviteRechargeRewardRate
-	if !paymentSetting.InviteRechargeRewardEnabled ||
-		!operation_setting.IsPaymentComplianceConfirmed() ||
-		math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || rate > 100 || creditedQuota <= 0 {
+// Read the effective rate before opening the top-up transaction. Waiting for
+// the option lock while holding a DB connection can deadlock pricing refresh.
+func rechargeInvitationRewardRate() float64 {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	payment := operation_setting.GetPaymentSetting()
+	if !payment.InviteRechargeRewardEnabled || !operation_setting.IsPaymentComplianceConfirmed() {
+		return 0
+	}
+	return payment.InviteRechargeRewardRate
+}
+
+// Persist work with the buyer's credit, without touching the inviter or ledger.
+func (order *TopUp) queueInvitationReward(tx *gorm.DB, base int, rate float64) error {
+	if rate <= 0 || rate > 100 || math.IsNaN(rate) {
+		return nil
+	}
+	micros := int(math.Round(rate * 1e6))
+
+	var buyer User
+	if err := tx.Select("inviter_id").First(&buyer, order.UserId).Error; err != nil {
+		return err
+	}
+	if buyer.InviterId == 0 || buyer.InviterId == order.UserId {
+		return nil
+	}
+	order.RewardBase, order.RewardRateMicros, order.RewardInviterId = base, micros, buyer.InviterId
+	if float64(micros)/1e6 != rate {
+		order.RewardRateExact = rate
+	}
+	return tx.Model(order).Select("RewardBase", "RewardRateMicros", "RewardInviterId", "RewardRateExact").Updates(order).Error
+}
+
+// Award and acknowledge in the same transaction; errors leave the order pending.
+func processTopUpInvitationReward(id int) {
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var order TopUp
+		err := lockForUpdate(tx).Where("reward_base > 0").First(&order, id).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rate := order.RewardRateExact
+		if rate == 0 {
+			rate = float64(order.RewardRateMicros) / 1e6
+		}
+		if err := settleRechargeInvitationRewardTx(tx, &order, order.RewardBase, rate); err != nil {
+			return err
+		}
+		return tx.Model(&order).Update("reward_base", 0).Error
+	})
+	if err != nil {
+		common.SysError(fmt.Sprintf("invitation reward pending for top-up %d: %v", id, err))
+	}
+}
+
+// Retry transient failures and pick up committed orders after a process restart.
+// Walk by ID so an unprocessable older order cannot starve later ones.
+func RetryPendingInvitationRewards() {
+	for {
+		var after int
+		for {
+			var ids []int
+			if err := DB.Model(&TopUp{}).Where("reward_base > 0 AND id > ?", after).Order("id").Limit(100).Pluck("id", &ids).Error; err != nil {
+				common.SysError(fmt.Sprintf("list pending invitation rewards: %v", err))
+				break
+			}
+			for _, id := range ids {
+				processTopUpInvitationReward(id)
+			}
+			if len(ids) < 100 {
+				break
+			}
+			after = ids[len(ids)-1]
+		}
+		time.Sleep(time.Minute)
+	}
+}
+
+func settleRechargeInvitationRewardTx(tx *gorm.DB, topUp *TopUp, creditedQuota int, rate float64) error {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || rate > 100 || creditedQuota <= 0 {
 		return nil
 	}
 	if creditedQuota > common.MaxWalletQuota {
 		return ErrInvalidTopUpQuota
 	}
 
-	var invitee User
-	if err := tx.Select("id", "inviter_id").First(&invitee, topUp.UserId).Error; err != nil {
-		return err
-	}
-	if invitee.InviterId == 0 || invitee.InviterId == invitee.Id {
-		return nil
-	}
-
 	var inviter User
-	if err := lockForUpdate(tx).First(&inviter, invitee.InviterId).Error; err != nil {
+	if err := lockForUpdate(tx).First(&inviter, topUp.RewardInviterId).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
@@ -223,11 +296,13 @@ func settleRechargeInvitationRewardTx(tx *gorm.DB, topUp *TopUp, creditedQuota i
 	now := common.GetTimestamp()
 	record := InvitationRewardRecord{
 		InviterId:   inviter.Id,
-		InviteeId:   invitee.Id,
+		InviteeId:   topUp.UserId,
 		Type:        InvitationRewardTypeRecharge,
 		SourceId:    topUp.TradeNo,
 		BaseQuota:   creditedQuota,
+		CreatedAt:   topUp.CompleteTime,
 		Rate:        rate,
+		RateExact:   topUp.RewardRateExact,
 		RewardQuota: rewardQuota,
 		Status:      InvitationRewardStatusSettled,
 		SettledAt:   now,
@@ -286,6 +361,11 @@ func GetInvitationRewardRecords(inviterId int, pageInfo *common.PageInfo) ([]*In
 		Offset(pageInfo.GetStartIdx()).
 		Scan(&records).Error; err != nil {
 		return nil, 0, err
+	}
+	for _, record := range records {
+		if record.RateExact != 0 {
+			record.Rate = record.RateExact
+		}
 	}
 	return records, total, nil
 }
@@ -349,7 +429,18 @@ func GetUserInvitationRewardRecords(inviterId int, pageInfo *common.PageInfo) ([
 	return records, total, nil
 }
 
-func ClearInvitationRewardQuota(userId, operatorRole int) (int, error) {
+var ErrInvitationPayoutChanged = common.NewMessage("Pending rewards changed. Reconcile the payment before clearing.")
+
+type InvitationPayout struct {
+	Id         int
+	UserId     int `gorm:"index"`
+	OperatorId int
+	Quota      int   `gorm:"type:bigint"`
+	History    int   `gorm:"type:bigint"`
+	CreatedAt  int64 `gorm:"autoCreateTime"`
+}
+
+func ClearInvitationRewardQuota(userId, operatorId, operatorRole, expectedQuota, expectedHistory int) (int, error) {
 	clearedQuota := 0
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var user User
@@ -359,11 +450,18 @@ func ClearInvitationRewardQuota(userId, operatorRole int) (int, error) {
 		if operatorRole != common.RoleRootUser && operatorRole <= user.Role {
 			return ErrUserQuotaPermission
 		}
+		// History also detects an intervening transfer followed by an equal reward.
+		if expectedQuota <= 0 || user.AffQuota != expectedQuota || user.AffHistoryQuota != expectedHistory {
+			return ErrInvitationPayoutChanged
+		}
 		clearedQuota = user.AffQuota
-		if clearedQuota == 0 {
-			return nil
+		if err := tx.Create(&InvitationPayout{UserId: userId, OperatorId: operatorId, Quota: clearedQuota, History: expectedHistory}).Error; err != nil {
+			return err
 		}
 		return tx.Model(&user).Update("aff_quota", 0).Error
 	})
-	return clearedQuota, err
+	if err != nil {
+		return 0, err
+	}
+	return clearedQuota, nil
 }

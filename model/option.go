@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +22,26 @@ import (
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
 	Value string `json:"value"`
+}
+
+const (
+	inviteRewardEnabledKey = "payment_setting.invite_recharge_reward_enabled"
+	inviteRewardRateKey    = "payment_setting.invite_recharge_reward_rate"
+)
+
+// Serialize this node's reload and setting writes. Always publish the two
+// persisted values together: consecutive admin requests may hit different nodes.
+var invitationOptionsMu sync.Mutex
+
+func applyInvitationRewardOptions(options []*Option) {
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
+	for _, opt := range options {
+		if opt.Key == inviteRewardEnabledKey || opt.Key == inviteRewardRateKey {
+			common.OptionMap[opt.Key] = opt.Value
+			handleConfigUpdate(opt.Key, opt.Value)
+		}
+	}
 }
 
 func AllOption() ([]*Option, error) {
@@ -202,7 +223,12 @@ func LoadOptionsFromDatabase() error {
 	defer requestPolicyOptionMutex.Unlock()
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
+	invitationOptionsMu.Lock()
 	options, err := AllOption()
+	if err == nil {
+		applyInvitationRewardOptions(options)
+	}
+	invitationOptionsMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -213,6 +239,9 @@ func LoadOptionsFromDatabase() error {
 	}()
 	passkeyOptions := make(map[string]string)
 	for _, option := range options {
+		if option.Key == inviteRewardEnabledKey || option.Key == inviteRewardRateKey {
+			continue
+		}
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
@@ -289,6 +318,20 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == inviteRewardEnabledKey || key == inviteRewardRateKey {
+		invitationOptionsMu.Lock()
+		defer invitationOptionsMu.Unlock()
+		if err := DB.Save(&Option{Key: key, Value: value}).Error; err != nil {
+			return err
+		}
+		var options []*Option
+		if err := DB.Where(commonKeyCol+" IN ?", []string{inviteRewardEnabledKey, inviteRewardRateKey}).Find(&options).Error; err != nil {
+			return err
+		}
+		applyInvitationRewardOptions(options)
+		BumpSyncTopic(SyncTopicOptions)
+		return nil
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}

@@ -103,7 +103,7 @@ func TestPendingUserAuthFenceRejectsStaleCacheWrite(t *testing.T) {
 
 	err := writeUserCache(&UserBase{
 		Id: userID, Group: "default", Username: "stale", AuthVersion: 1,
-	}, true)
+	}, new(int64))
 
 	assert.ErrorIs(t, err, ErrUserAuthCachePending)
 	assert.False(t, server.Exists(getUserCacheKey(userID)))
@@ -114,9 +114,9 @@ func TestUserAuthCacheUpdateRejectsVersionMismatch(t *testing.T) {
 	const userID = 4202
 	require.NoError(t, writeUserCache(&UserBase{
 		Id: userID, Group: "current", Username: "cached", AuthVersion: 3,
-	}, true))
+	}, new(int64)))
 
-	err := writeUserCache(&UserBase{Id: userID, Group: "stale", AuthVersion: 2}, false)
+	err := writeUserCache(&UserBase{Id: userID, Group: "stale", AuthVersion: 2}, nil)
 
 	assert.ErrorIs(t, err, ErrUserAuthCachePending)
 	group, err := common.RDB.HGet(t.Context(), getUserCacheKey(userID), "Group").Result()
@@ -202,7 +202,7 @@ func TestCommittedUserAuthVersionPermanentlyRejectsDelayedCacheFill(t *testing.T
 
 	server.FastForward(time.Duration(userAuthFenceTTLSeconds()+1) * time.Second)
 	require.NoError(t, common.RedisDelKey(getUserCacheKey(user.Id)))
-	err = writeUserCache(&stale, true)
+	err = writeUserCache(&stale, new(int64))
 	assert.True(t, errors.Is(err, ErrUserAuthCachePending))
 	committed, err = common.RDB.Get(t.Context(), getUserAuthVersionKey(user.Id)).Result()
 	require.NoError(t, err)

@@ -724,3 +724,58 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 		})
 	}
 }
+
+func TestInvitationAdminDetailsRespectHierarchyAndPagination(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.InvitationRewardRecord{}))
+	for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser} {
+		name := fmt.Sprintf("inviter-%d", role)
+		require.NoError(t, db.Create(&model.User{Id: role, Role: role, Username: name, AffCode: name}).Error)
+	}
+	for n := 0; n <= common.ItemsPerPage; n++ {
+		name := fmt.Sprintf("invitee-%d", n)
+		require.NoError(t, db.Create(&model.User{Username: name, AffCode: name, InviterId: common.RoleCommonUser}).Error)
+	}
+	for _, tc := range []struct {
+		operator, target int
+		allow            bool
+	}{
+		{common.RoleAdminUser, common.RoleCommonUser, true}, {common.RoleAdminUser, common.RoleAdminUser, false},
+		{common.RoleAdminUser, common.RoleRootUser, false}, {common.RoleRootUser, common.RoleAdminUser, true},
+	} {
+		for _, endpoint := range []string{"invited-users", "invitation-rewards", "invitation-rewards/payout"} {
+			r := gin.New()
+			r.Use(func(c *gin.Context) { c.Set("role", tc.operator) })
+			r.GET("/:id/invited-users", GetInvitedUsers)
+			r.GET("/:id/invitation-rewards", GetInvitationRewardRecords)
+			r.GET("/:id/invitation-rewards/payout", GetInvitationPayoutSnapshot)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/%d/%s?page_size=-1", tc.target, endpoint), nil))
+			var res struct {
+				Success bool
+				Message string
+				Data    *struct {
+					UserID int `json:"user_id"`
+					Items  []map[string]any
+					Total  int
+				}
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &res))
+			require.Equal(t, tc.allow, res.Success, w.Body.String())
+			if !tc.allow {
+				assert.Nil(t, res.Data)
+				assert.Contains(t, res.Message, "permission")
+				continue
+			}
+			require.NotNil(t, res.Data)
+			if endpoint == "invitation-rewards/payout" {
+				assert.Equal(t, tc.target, res.Data.UserID)
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			}
+			if tc.target == common.RoleCommonUser && endpoint == "invited-users" {
+				assert.Len(t, res.Data.Items, common.ItemsPerPage)
+				assert.Equal(t, common.ItemsPerPage+1, res.Data.Total)
+			}
+		}
+	}
+}

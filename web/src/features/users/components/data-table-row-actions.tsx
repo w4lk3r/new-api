@@ -51,6 +51,7 @@ import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
 import {
@@ -78,7 +79,11 @@ interface DataTableRowActionsProps {
 
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
+  const operatorRole = useAuthStore((s) => s.auth.user?.role ?? 0)
   const user = row.original
+  const canManageRewards =
+    operatorRole === USER_ROLE.ROOT ||
+    (operatorRole >= USER_ROLE.ADMIN && operatorRole > user.role)
   const {
     setOpen,
     setCurrentRow,
@@ -266,17 +271,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuShortcut>
         </DropdownMenuItem>
 
-        <DropdownMenuItem
-          onSelect={(event) => {
-            event.preventDefault()
-            setInvitationRewardsOpen(true)
-          }}
-        >
-          {t('Invitation Rewards')}
-          <DropdownMenuShortcut>
-            <Gift size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        {canManageRewards && (
+          <DropdownMenuItem
+            onSelect={(event) => {
+              event.preventDefault()
+              setInvitationRewardsOpen(true)
+            }}
+          >
+            {t('Invitation Rewards')}
+            <DropdownMenuShortcut>
+              <Gift size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
 
         <DropdownMenuItem
           onSelect={(event) => {
@@ -370,12 +377,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         onSuccess={triggerRefresh}
       />
 
-      <InvitationRewardsSheet
-        open={invitationRewardsOpen}
-        onOpenChange={setInvitationRewardsOpen}
-        user={user}
-        onSuccess={triggerRefresh}
-      />
+      {canManageRewards && invitationRewardsOpen && (
+        <InvitationRewardsSheet
+          open
+          onOpenChange={setInvitationRewardsOpen}
+          user={user}
+          onSuccess={triggerRefresh}
+        />
+      )}
     </div>
   )
 }

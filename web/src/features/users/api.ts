@@ -183,7 +183,7 @@ export async function getInvitedUsers(
   const res = await api.get(
     `/api/user/${userId}/invited-users?p=${page}&page_size=${pageSize}`
   )
-  return res.data
+  return requireServerSuccess(res.data)
 }
 
 export async function getInvitationRewardRecords(
@@ -194,13 +194,25 @@ export async function getInvitationRewardRecords(
   const res = await api.get(
     `/api/user/${userId}/invitation-rewards?p=${page}&page_size=${pageSize}`
   )
-  return res.data
+  return requireServerSuccess(res.data)
+}
+
+export async function getInvitationPayoutSnapshot(userId: number) {
+  const res = await api.get<
+    ApiResponse<{ user_id: number; quota: number; history: number }>
+  >(`/api/user/${userId}/invitation-rewards/payout`)
+  return requireServerSuccess(res.data).data
 }
 
 export async function clearInvitationRewardQuota(
-  userId: number
+  userId: number,
+  expectedQuota: number,
+  expectedHistory: number
 ): Promise<ApiResponse<{ cleared_quota: number }>> {
-  const res = await api.post(`/api/user/${userId}/invitation-rewards/clear`)
+  const res = await api.post(`/api/user/${userId}/invitation-rewards/clear`, {
+    expected_quota: expectedQuota,
+    expected_history: expectedHistory,
+  })
   return res.data
 }
 

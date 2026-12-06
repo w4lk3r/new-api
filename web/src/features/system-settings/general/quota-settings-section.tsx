@@ -110,11 +110,19 @@ export function QuotaSettingsSection({
       >,
       defaultValues,
       onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
+        const toggleKey = 'payment_setting.invite_recharge_reward_enabled'
+        const { [toggleKey]: enabled, ...otherChanges } = changedFields
+        if (enabled === false) {
+          await updateOption.mutateAsync({ key: toggleKey, value: false })
+        }
+        for (const [key, value] of Object.entries(otherChanges)) {
           await updateOption.mutateAsync({
             key,
             value: value as string | number | boolean,
           })
+        }
+        if (enabled === true) {
+          await updateOption.mutateAsync({ key: toggleKey, value: true })
         }
       },
     })

@@ -44,7 +44,8 @@ const user: User = {
   group: 'default',
   status: 1,
   role: 1,
-  aff_quota: 50,
+  aff_quota: 800000,
+  aff_history_quota: 900000,
 }
 
 beforeEach(() => {
@@ -78,14 +79,20 @@ describe('invitation administration', () => {
     const posts: string[] = []
     const success = vi.fn()
     api.defaults.adapter = async (config) => {
-      if (config.method === 'post') posts.push(config.url ?? '')
+      if (config.method === 'post') {
+        posts.push(config.url ?? '')
+        expect(JSON.parse(config.data as string)).toEqual({
+          expected_quota: 502000,
+          expected_history: 602000,
+        })
+      }
+      const getData = config.url?.endsWith('/payout')
+        ? { user_id: 7, quota: 502000, history: 602000 }
+        : { items: [], total: 0 }
       return {
         data: {
           success: true,
-          data:
-            config.method === 'post'
-              ? { cleared_quota: 50 }
-              : { items: [], total: 0 },
+          data: config.method === 'post' ? { cleared_quota: 502000 } : getData,
         },
         status: 200,
         statusText: 'OK',
@@ -93,7 +100,7 @@ describe('invitation administration', () => {
         config,
       }
     }
-    render(
+    const view = render(
       <QueryClientProvider client={client}>
         <InvitationRewardsSheet
           open
@@ -111,12 +118,56 @@ describe('invitation administration', () => {
         'Confirm only after the user has been paid manually. This clears the pending reward without adding it to the user balance.'
       )
     ).toBeVisible()
+    // A background refresh must not change what the operator is confirming.
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <InvitationRewardsSheet
+          open
+          onOpenChange={() => undefined}
+          user={{ ...user, aff_quota: 75, aff_history_quota: 125 }}
+          onSuccess={success}
+        />
+      </QueryClientProvider>
+    )
+    expect(within(confirmation).getByText('Raw Quota: 502000')).toBeVisible()
     expect(posts).toEqual([])
     fireEvent.click(
       within(confirmation).getByRole('button', { name: 'Mark Paid and Clear' })
     )
     await waitFor(() => expect(success).toHaveBeenCalledOnce())
     expect(posts).toEqual(['/api/user/7/invitation-rewards/clear'])
+  })
+
+  test('refused payout snapshot never opens payment instructions', async () => {
+    const requests: string[] = []
+    api.defaults.adapter = async (config) => {
+      requests.push(config.url ?? '')
+      return {
+        data: config.url?.endsWith('/payout')
+          ? { success: false, message: 'Forbidden' }
+          : { success: true, data: { items: [], total: 0 } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <InvitationRewardsSheet
+          open
+          onOpenChange={() => undefined}
+          user={user}
+        />
+      </QueryClientProvider>
+    )
+    const button = screen.getByRole('button', { name: 'Mark Paid and Clear' })
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(requests).toContain('/api/user/7/invitation-rewards/payout')
+      expect(button).toBeEnabled()
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   test('zero pending rewards disables pay-and-clear', () => {
@@ -129,7 +180,12 @@ describe('invitation administration', () => {
       data: { items: [], total: 0 },
     })
     api.defaults.adapter = async (config) => ({
-      data: { success: true, data: { items: [], total: 0 } },
+      data: {
+        success: true,
+        data: config.url?.endsWith('/payout')
+          ? { user_id: 7, quota: 502000, history: 602000 }
+          : { items: [], total: 0 },
+      },
       status: 200,
       statusText: 'OK',
       headers: {},
@@ -155,7 +211,12 @@ describe('invitation administration', () => {
       data:
         config.method === 'post'
           ? { success: false, message: 'Payment was not recorded' }
-          : { success: true, data: { items: [], total: 0 } },
+          : {
+              success: true,
+              data: config.url?.endsWith('/payout')
+                ? { user_id: 7, quota: 502000, history: 602000 }
+                : { items: [], total: 0 },
+            },
       status: 200,
       statusText: 'OK',
       headers: {},

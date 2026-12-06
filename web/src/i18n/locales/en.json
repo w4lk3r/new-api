@@ -7843,6 +7843,8 @@
     "Reward History": "Reward History",
     "Reward the inviter when an invited user completes an eligible recharge.": "Reward the inviter when an invited user completes an eligible recharge.",
     "Signup Reward": "Signup Reward",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Administrator cleared {{quota}} in pending invitation rewards after payout"
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Administrator cleared {{quota}} in pending invitation rewards after payout",
+    "Pending rewards changed. Reconcile the payment before clearing.": "Pending rewards changed. Reconcile the payment before clearing.",
+    "invitation reward quota exceeds storage limit": "Invitation rewards exceed the balance limit."
   }
 }

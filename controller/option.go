@@ -226,8 +226,9 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	if option.Key == "payment_setting.invite_recharge_reward_rate" {
-		rate, parseErr := strconv.ParseFloat(strings.TrimSpace(option.Value.(string)), 64)
-		if parseErr != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate > 100 {
+		option.Value = strings.TrimSpace(option.Value.(string))
+		rate, parseErr := strconv.ParseFloat(option.Value.(string), 64)
+		if parseErr != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate > 100 || math.Round(rate*1e6)/1e6 != rate {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}

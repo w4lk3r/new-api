@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   RedemptionRequest,
@@ -209,7 +210,7 @@ export async function getSelfInvitedUsers(
   const res = await api.get(
     `/api/user/invited-users?p=${page}&page_size=${pageSize}`
   )
-  return res.data
+  return requireServerSuccess(res.data)
 }
 
 export async function getSelfInvitationRewards(
@@ -219,7 +220,7 @@ export async function getSelfInvitationRewards(
   const res = await api.get(
     `/api/user/invitation-rewards?p=${page}&page_size=${pageSize}`
   )
-  return res.data
+  return requireServerSuccess(res.data)
 }
 
 /**

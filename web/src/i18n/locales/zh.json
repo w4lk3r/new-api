@@ -7843,6 +7843,8 @@
     "Reward History": "奖励记录",
     "Reward the inviter when an invited user completes an eligible recharge.": "受邀用户完成符合条件的充值后，向邀请者发放奖励。",
     "Signup Reward": "注册奖励",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "管理员已支付并清零待提取邀请奖励 {{quota}}"
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "管理员已支付并清零待提取邀请奖励 {{quota}}",
+    "Pending rewards changed. Reconcile the payment before clearing.": "待付奖励已变动。请先核对实际付款，再清零。",
+    "invitation reward quota exceeds storage limit": "邀请奖励超过余额上限。"
   }
 }

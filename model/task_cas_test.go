@@ -55,6 +55,7 @@ func TestMain(m *testing.M) {
 		&Ability{},
 		&TopUp{},
 		&InvitationRewardRecord{},
+		&InvitationPayout{},
 		&SubscriptionPlan{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
@@ -91,6 +92,7 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM abilities")
 		DB.Exec("DELETE FROM top_ups")
 		DB.Exec("DELETE FROM invitation_reward_records")
+		DB.Exec("DELETE FROM invitation_payouts")
 		DB.Exec("DELETE FROM subscription_orders")
 		DB.Exec("DELETE FROM subscription_plans")
 		DB.Exec("DELETE FROM user_subscriptions")

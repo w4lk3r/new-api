@@ -161,6 +161,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.GET("/search", controller.SearchUsers)
 				adminRoute.GET("/:id/invited-users", controller.GetInvitedUsers)
 				adminRoute.GET("/:id/invitation-rewards", controller.GetInvitationRewardRecords)
+				adminRoute.GET("/:id/invitation-rewards/payout", controller.GetInvitationPayoutSnapshot)
 				adminRoute.POST("/:id/invitation-rewards/clear", controller.ClearInvitationRewardQuota)
 				adminRoute.GET("/:id/oauth/bindings", controller.GetUserOAuthBindingsByAdmin)
 				adminRoute.DELETE("/:id/oauth/bindings/:provider_id", controller.UnbindCustomOAuthByAdmin)

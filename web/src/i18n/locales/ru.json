@@ -7843,6 +7843,8 @@
     "Reward History": "История вознаграждений",
     "Reward the inviter when an invited user completes an eligible recharge.": "Начислять вознаграждение пригласившему после подходящего пополнения приглашённым пользователем.",
     "Signup Reward": "Вознаграждение за регистрацию",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "После выплаты администратор списал ожидающие реферальные выплаты в размере {{quota}}"
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "После выплаты администратор списал ожидающие реферальные выплаты в размере {{quota}}",
+    "Pending rewards changed. Reconcile the payment before clearing.": "Сумма наград к выплате изменилась. Сверьте платёж перед обнулением.",
+    "invitation reward quota exceeds storage limit": "Награды за приглашения превышают лимит баланса."
   }
 }

@@ -74,6 +74,35 @@ func TestInvitationRewardWalletLimitDoesNotRollBackRecharge(t *testing.T) {
 	}
 }
 
+func TestInvitationRewardCreemUsesRateBeforeTransaction(t *testing.T) {
+	truncateTables(t)
+	configureInvitationRewardsForTest(t, 10)
+	inviter := User{Username: "rate-inviter", AffCode: "rate-inviter", Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&inviter).Error)
+	invitee := User{Username: "rate-invitee", AffCode: "rate-invitee", InviterId: inviter.Id}
+	require.NoError(t, DB.Create(&invitee).Error)
+	topup := TopUp{UserId: invitee.Id, Amount: 1000, TradeNo: "rate-snapshot",
+		PaymentProvider: PaymentProviderCreem, Status: common.TopUpStatusPending}
+	require.NoError(t, DB.Create(&topup).Error)
+
+	// Change the rate after the callback has acquired its transaction connection.
+	const hook = "test:change_invitation_rate"
+	require.NoError(t, DB.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "top_ups" {
+			common.OptionMapRWMutex.Lock()
+			operation_setting.GetPaymentSetting().InviteRechargeRewardRate = 20
+			common.OptionMapRWMutex.Unlock()
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Query().Remove(hook)) })
+	require.NoError(t, RechargeCreem(topup.TradeNo, "", "", ""))
+	require.Equal(t, float64(20), operation_setting.GetPaymentSetting().InviteRechargeRewardRate)
+	var record InvitationRewardRecord
+	require.NoError(t, DB.Where("source_id = ?", topup.TradeNo).First(&record).Error)
+	assert.Equal(t, 10.0, record.Rate)
+	assert.Equal(t, 100, record.RewardQuota)
+}
+
 func TestInvitationRewardRejectsNonFiniteRate(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -82,8 +111,9 @@ func TestInvitationRewardRejectsNonFiniteRate(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			truncateTables(t)
 			configureInvitationRewardsForTest(t, test.rate)
+			rewardRate := rechargeInvitationRewardRate()
 			require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-				return settleRechargeInvitationRewardTx(tx, &TopUp{UserId: 1, TradeNo: "invalid-rate"}, 100)
+				return settleRechargeInvitationRewardTx(tx, &TopUp{UserId: 1, TradeNo: "invalid-rate"}, 100, rewardRate)
 			}))
 			var count int64
 			require.NoError(t, DB.Model(&InvitationRewardRecord{}).Count(&count).Error)
@@ -205,8 +235,9 @@ func TestInvitationRewardsSkipDisabledInviter(t *testing.T) {
 	require.NoError(t, DB.Create(&invitee).Error)
 
 	require.NoError(t, recordSignupInvitation(inviter.Id, invitee.Id, common.QuotaForInviter))
+	rewardRate := rechargeInvitationRewardRate()
 	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-		return settleRechargeInvitationRewardTx(tx, &TopUp{UserId: invitee.Id, TradeNo: "disabled-inviter-topup"}, 1000)
+		return settleRechargeInvitationRewardTx(tx, &TopUp{RewardInviterId: inviter.Id, UserId: invitee.Id, TradeNo: "disabled-inviter-topup"}, 1000, rewardRate)
 	}))
 
 	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
@@ -227,11 +258,12 @@ func TestRechargeInvitationRewardIsIdempotentWithoutTopUpGuard(t *testing.T) {
 	invitee := User{Id: 332, Username: "direct-invitee", AffCode: "invite-332", Status: common.UserStatusEnabled, InviterId: inviter.Id}
 	require.NoError(t, DB.Create(&inviter).Error)
 	require.NoError(t, DB.Create(&invitee).Error)
-	topUp := &TopUp{UserId: invitee.Id, TradeNo: "direct-idempotent-topup"}
+	topUp := &TopUp{RewardInviterId: inviter.Id, UserId: invitee.Id, TradeNo: "direct-idempotent-topup"}
 
 	for i := 0; i < 2; i++ {
+		rewardRate := rechargeInvitationRewardRate()
 		require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-			return settleRechargeInvitationRewardTx(tx, topUp, 1000)
+			return settleRechargeInvitationRewardTx(tx, topUp, 1000, rewardRate)
 		}))
 	}
 
@@ -253,8 +285,9 @@ func TestUserInvitationViewsRedactSensitiveDetails(t *testing.T) {
 	require.NoError(t, DB.Create(&inviter).Error)
 	require.NoError(t, DB.Create(&invitee).Error)
 	require.NoError(t, recordSignupInvitation(inviter.Id, invitee.Id, 75))
+	rewardRate := rechargeInvitationRewardRate()
 	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-		return settleRechargeInvitationRewardTx(tx, &TopUp{UserId: invitee.Id, TradeNo: "privacy-topup"}, 1000)
+		return settleRechargeInvitationRewardTx(tx, &TopUp{RewardInviterId: inviter.Id, UserId: invitee.Id, TradeNo: "privacy-topup"}, 1000, rewardRate)
 	}))
 
 	pageInfo := &common.PageInfo{Page: 1, PageSize: 20}
@@ -307,9 +340,13 @@ func TestClearInvitationRewardQuotaPreservesBalanceAndHistory(t *testing.T) {
 	}
 	require.NoError(t, DB.Create(&user).Error)
 
-	_, err := ClearInvitationRewardQuota(user.Id, user.Role)
+	_, err := ClearInvitationRewardQuota(user.Id, 99, user.Role, 250, 500)
 	require.ErrorIs(t, err, ErrUserQuotaPermission)
-	cleared, err := ClearInvitationRewardQuota(user.Id, common.RoleAdminUser)
+	for _, snapshot := range [][2]int{{200, 450}, {250, 450}} {
+		_, err := ClearInvitationRewardQuota(user.Id, 99, common.RoleAdminUser, snapshot[0], snapshot[1])
+		require.ErrorIs(t, err, ErrInvitationPayoutChanged)
+	}
+	cleared, err := ClearInvitationRewardQuota(user.Id, 99, common.RoleAdminUser, 250, 500)
 	require.NoError(t, err)
 	assert.Equal(t, 250, cleared)
 

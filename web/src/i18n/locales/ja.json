@@ -7843,6 +7843,8 @@
     "Reward History": "報酬履歴",
     "Reward the inviter when an invited user completes an eligible recharge.": "招待されたユーザーが対象のチャージを完了すると、招待者に報酬を付与します。",
     "Signup Reward": "登録報酬",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "管理者が支払い後に未払いの招待報酬 {{quota}} を精算しました"
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "管理者が支払い後に未払いの招待報酬 {{quota}} を精算しました",
+    "Pending rewards changed. Reconcile the payment before clearing.": "未払いの報酬額が変わりました。清算する前に支払額を照合してください。",
+    "invitation reward quota exceeds storage limit": "招待報酬が残高の上限を超えています。"
   }
 }

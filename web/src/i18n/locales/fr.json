@@ -7843,6 +7843,8 @@
     "Reward History": "Historique des récompenses",
     "Reward the inviter when an invited user completes an eligible recharge.": "Récompense le parrain lorsqu’un utilisateur invité effectue une recharge admissible.",
     "Signup Reward": "Récompense d’inscription",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Après le paiement, l’administrateur a soldé {{quota}} de récompenses de parrainage en attente."
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Après le paiement, l’administrateur a soldé {{quota}} de récompenses de parrainage en attente.",
+    "Pending rewards changed. Reconcile the payment before clearing.": "Les récompenses en attente ont changé. Vérifiez le paiement avant de les solder.",
+    "invitation reward quota exceeds storage limit": "Les récompenses dépassent le plafond de solde."
   }
 }

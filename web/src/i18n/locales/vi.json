@@ -7843,6 +7843,8 @@
     "Reward History": "Lịch sử phần thưởng",
     "Reward the inviter when an invited user completes an eligible recharge.": "Thưởng cho người mời khi người dùng được mời hoàn tất một lần nạp tiền hợp lệ.",
     "Signup Reward": "Thưởng đăng ký",
-    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Quản trị viên đã tất toán {{quota}} tiền thưởng giới thiệu sau khi chi trả."
+    "Administrator cleared {{quota}} in pending invitation rewards after payout": "Quản trị viên đã tất toán {{quota}} tiền thưởng giới thiệu sau khi chi trả.",
+    "Pending rewards changed. Reconcile the payment before clearing.": "Phần thưởng chờ thanh toán đã thay đổi. Hãy đối soát khoản thanh toán trước khi xóa số dư.",
+    "invitation reward quota exceeds storage limit": "Phần thưởng giới thiệu vượt giới hạn số dư."
   }
 }
